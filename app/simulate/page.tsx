@@ -10,6 +10,7 @@ import { Sprite, type PersonaId } from "@/components/Pixel";
 import { FILMS, TARGET_TITLE } from "@/lib/filmPred";
 import { estimate, man } from "@/lib/predict";
 import { DESIRE, EL, M2, estimateB, findElements } from "@/lib/model2";
+import { downloadReportDocx } from "@/lib/reportDocx";
 
 type Persona = { id: PersonaId; name: string; tagline: string };
 type Msg = { role: "user" | "assistant"; content: string };
@@ -73,6 +74,7 @@ export default function Simulate() {
   const [report, setReport] = useState("");
   const [reportBusy, setReportBusy] = useState(false);
   const [reportErr, setReportErr] = useState("");
+  const [docxBusy, setDocxBusy] = useState(false);
 
   // 예측관에서 고른 영화로 시작. 추정 단계의 기본값은 그 영화의 실제 댓글 값
   useEffect(() => {
@@ -418,6 +420,21 @@ export default function Simulate() {
             {reportBusy && <p className="small muted">보고서를 쓰는 중이에요. 글이 위에서부터 채워집니다.</p>}
             {reportErr && <p className="error">{reportErr}</p>}
             {report && <article className="report"><ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown></article>}
+            {report && !reportBusy && (
+              <div className="row">
+                <button type="button" className="btn line" disabled={docxBusy}
+                  onClick={async () => {
+                    if (!shown) return;
+                    setDocxBusy(true);
+                    try { await downloadReportDocx(report, { title: shown.movie.title, release: shown.movie.release, prev: est.prev, result: est.withComments, grade: est.grade }); }
+                    catch (e) { setReportErr(`Word 파일을 만들지 못했어요: ${(e as Error).message}`); }
+                    finally { setDocxBusy(false); }
+                  }}>
+                  {docxBusy ? "Word 파일 만드는 중" : "Word(.docx)로 받기"}
+                </button>
+                <button type="button" className="btn line" onClick={makeReport}>다시 쓰기</button>
+              </div>
+            )}
             <div className="row between">
               <button type="button" className="btn line" onClick={() => go(3)}>이전</button>
               <Link href="/evidence" className="btn">예측 근거 보기</Link>
