@@ -98,3 +98,54 @@ async function callMock({ system, messages, tier }: GenerateInput) {
   const last = messages[messages.length - 1]?.content.slice(0, 40) ?? "";
   return `(mock) ${name}의 반응 예시입니다. "${last}…"에 대해 이 캐릭터의 말투로 2~4문장 답합니다.\n관람 의향: 평 보고 결정`;
 }
+
+// 보고서처럼 긴 글은 스트리밍으로 받아 바로바로 화면에 보낸다.
+// 다 쓸 때까지 기다리다 서버 시간 제한에 걸리는 일을 막고, 사용자는 글이 써지는 걸 본다.
+export async function generateStream(input: GenerateInput): Promise<ReadableStream<Uint8Array>> {
+  const enc = new TextEncoder();
+  if (currentProvider() !== "claude") {
+    const text = await generate(input);
+    return new ReadableStream({ start(c) { c.enqueue(enc.encode(text)); c.close(); } });
+  }
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) throw new Error("ANTHROPIC_API_KEY 환경변수가 없습니다.");
+  const model =
+    input.tier === "smart"
+      ? process.env.CLAUDE_SMART_MODEL || "claude-sonnet-5-5"
+      : process.env.CLAUDE_FAST_MODEL || "claude-haiku-5-5";
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model, max_tokens: input.maxTokens, system: input.system, messages: input.messages, stream: true }),
+  });
+  if (!res.ok || !res.body) throw new Error(`Claude API 오류 ${res.status} (${model}): ${(await res.text()).slice(0, 300)}`);
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  return new ReadableStream({
+    async pull(c) {
+      // 이번 pull에서 글자를 하나라도 보내거나 끝날 때까지 읽는다 (아무것도 안 보내고 끝나면 스트림이 멈춘다)
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) { c.close(); return; }
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          let sent = false;
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const ev = JSON.parse(line.slice(5).trim() || "{}");
+            if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta") { c.enqueue(enc.encode(ev.delta.text)); sent = true; }
+            if (ev.type === "error") { c.enqueue(enc.encode(`\n\n(보고서가 중간에 끊겼어요: ${ev.error?.message || "알 수 없는 오류"})`)); sent = true; }
+          }
+          if (sent) return;
+        }
+      } catch (e) {
+        c.enqueue(enc.encode(`\n\n(보고서가 중간에 끊겼어요: ${(e as Error).message})`));
+        c.close();
+      }
+    },
+    cancel() { reader.cancel(); },
+  });
+}

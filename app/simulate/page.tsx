@@ -150,13 +150,30 @@ export default function Simulate() {
     if (!shown) return;
     setReportBusy(true);
     setReportErr("");
+    setReport("");
     try {
-      setReport(
-        await post("/api/report", {
+      const res = await fetch("/api/report", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
           movie: shown.movie, reactions, chats,
           estimate: { prevAudience: prevMan * 1e4, isSequel, isAvengers, covid, net, fatigue, prevResult: est.prev, result: est.withComments, grade: est.grade, outOfRange: est.outOfRange, mode, infoModel: { elements: els.map((id) => `${EL[id]?.label} ${EL[id]?.score.toFixed(2)}`), match: estB.match, result: estB.value, grade: estB.grade } },
         }),
-      );
+      });
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || (res.status === 504 ? "보고서를 쓰는 데 시간이 너무 걸렸어요 (504). 한 번 더 눌러 주세요." : `요청이 실패했어요 (${res.status})`));
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let text = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+        setReport(text);
+      }
+      if (!text.trim()) throw new Error("보고서가 비어서 돌아왔어요. 한 번 더 눌러 주세요.");
     } catch (e) {
       setReportErr((e as Error).message);
     } finally {
@@ -390,7 +407,7 @@ export default function Simulate() {
               <h1>흥행 예측 보고서</h1>
               <p className="muted lede">극장 안과 카페에서 들은 이야기, 나눈 대화, 흥행 추정값을 모아 한 장짜리 보고서를 씁니다.</p>
             </div>
-            {!report && (
+            {(!report || reportErr) && !reportBusy && (
               <div className="row">
                 <button type="button" className="btn" onClick={makeReport} disabled={reportBusy || !shown}>{reportBusy ? "보고서를 쓰는 중" : "보고서 만들기"}</button>
                 <span className="small muted">
@@ -398,6 +415,7 @@ export default function Simulate() {
                 </span>
               </div>
             )}
+            {reportBusy && <p className="small muted">보고서를 쓰는 중이에요. 글이 위에서부터 채워집니다.</p>}
             {reportErr && <p className="error">{reportErr}</p>}
             {report && <article className="report"><ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown></article>}
             <div className="row between">

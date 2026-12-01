@@ -1,4 +1,4 @@
-import { generate } from "@/lib/llm";
+import { generateStream } from "@/lib/llm";
 import { model, personas } from "@/lib/data";
 import model2 from "@/data/model2.json";
 import { clip, errorJson, movieText, rateLimited, readMovie } from "@/lib/guard";
@@ -68,10 +68,17 @@ export async function POST(req: Request) {
     .join("\n");
 
   const user = `${movieText(movie)}\n\n[페르소나 첫 반응]\n${reactions || "(없음)"}\n\n[1:1 대화]\n${chats || "(없음)"}\n\n[사용자 추정값]\n${est}\n\n위 내용으로 보고서를 써 줘.`;
+  const input = { system: SYSTEM, messages: [{ role: "user" as const, content: user }], maxTokens: 1800 };
+  const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-cache, no-transform" };
   try {
-    const text = await generate({ system: SYSTEM, messages: [{ role: "user", content: user }], tier: "smart", maxTokens: 1800 });
-    return Response.json({ text });
+    return new Response(await generateStream({ ...input, tier: "smart" }), { headers });
   } catch (err) {
-    return errorJson((err as Error).message, 502);
+    // 보고서 모델이 안 되면(모델 이름 오류, 과부하 등) 대화 모델로 한 번 더 쓴다.
+    console.error("report smart model failed:", (err as Error).message);
+    try {
+      return new Response(await generateStream({ ...input, tier: "fast" }), { headers });
+    } catch (err2) {
+      return errorJson((err2 as Error).message, 502);
+    }
   }
 }
